@@ -414,7 +414,8 @@ if Navigation_options == "📝Publish Sales Order":
             amount_paid = st.number_input(
                 "Amount Paid (₹)",
                 min_value=0.0,
-                step=0.01
+                step=0.01,
+                format="%.2f"
             )
 
             payment_method = st.selectbox(
@@ -427,85 +428,76 @@ if Navigation_options == "📝Publish Sales Order":
                 value=date.today()
             )
 
-            submit2 = st.form_submit_button("Apply Payment Allocation")
+            submit2=st.form_submit_button("Submit Payment")
 
             if submit2:
-                try:
-                    conn = get_db_connection()
-                    cur = conn.cursor()
 
-                    # Get current values
-                    cur.execute("""
-                                select gross_sales, received_amount
-                                from customer_sales
-                                where sale_id = %s
-                                """, (sale_id,))
-                    row = cur.fetchone()
+                if amount_paid <= 0:
+                    st.warning("Amount paid must be greater than 0.")
+                else:
+                    try:
+                        conn = get_db_connection()
+                        cur = conn.cursor()
 
-                    if row is None:
-                        st.error("Sale ID not found")
+                        # Fetch current sale values
+                        cur.execute("""
+                            SELECT gross_sales, received_amount
+                            FROM customer_sales
+                            WHERE sale_id = %s
+                        """, (sale_id,))
+                        row = cur.fetchone()
 
-                    else:
-                        gross_sales = float(row[0])
-                        current_received = float(row[1])
+                        if row is None:
+                            st.error("Sale ID not found.")
+                            cur.close()
+                            conn.close()
+                        else:
+                            # FIX: renamed variables — no longer shadow Tab 1's form_gross_sales
+                            db_gross_sales = float(row[0])
+                            db_received    = float(row[1])
+                            new_received   = db_received + amount_paid
 
-                        new_received = current_received + amount_paid
+                            # 1. Insert payment record
+                            cur.execute("""
+                                INSERT INTO payment_splits (
+                                    payment_id,
+                                    sale_id,
+                                    payment_date,
+                                    amount_paid,
+                                    payment_method
+                                )
+                                VALUES (
+                                    (SELECT COALESCE(MAX(payment_id), 0) + 1 FROM payment_splits),
+                                    %s, %s, %s, %s
+                                )
+                            """, (sale_id, payment_date, amount_paid, payment_method))
 
-                    # 1. Insert payment
-                    cur.execute("""
-                        INSERT INTO payment_splits(
-                            payment_id,
-                            sale_id,
-                            payment_date,
-                            amount_paid,
-                            payment_method
-                        )
-                        VALUES(
-                            (SELECT COALESCE(MAX(payment_id),0)+1 FROM payment_splits),
-                            %s,%s,%s,%s
-                        )
-                    """, (
-                        sale_id,
-                        payment_date,
-                        amount_paid,
-                        payment_method
-                    ))
+                        
+                            # 2. Update sales record
+                            cur.execute("""
+                                UPDATE customer_sales
+                                SET status = CASE
+                                        WHEN received_amount >= gross_sales THEN 'Close'
+                                        ELSE 'Open'
+                                    END
+                                WHERE sale_id = %s
+                            """, (sale_id,))
+                            
+                            conn.commit()
+                            cur.close()
+                            conn.close()
 
-                    if new_received >= gross_sales:
-                        new_status = 'Close'
+                            if new_received >= db_gross_sales:
+                                st.success("✅ Payment recorded. Sale marked as **Closed**.")
+                            else:
+                                remaining = db_gross_sales - new_received
+                                st.success(f"✅ Payment recorded. Remaining balance: ₹{remaining:,.2f}")
 
-                    else:
-                        new_status = 'Open'
+                    except Exception as e:
+                        if conn:
+                            conn.rollback()
+                        st.exception(e)
 
-
-                    # 2. Update sales table
-                    cur.execute("""
-                        UPDATE customer_sales
-                        SET
-                            received_amount = received_amount + %s,
-                            status = CASE
-                                WHEN received_amount + %s >= gross_sales THEN 'Close'
-                                ELSE 'Open'
-                            END
-                        WHERE sale_id = %s
-                    """, (
-                        amount_paid,
-                        amount_paid,
-                        sale_id
-                    ))
-
-                    conn.commit()
-                    st.success("Payment recorded successfully!")
-
-                    cur.close()
-                    conn.close()
-
-                    
-
-                except Exception as e:
-                    if conn:
-                        conn.rollback()
-                    st.exception(e)
 
 # MODULE 3 - Direct SQL Console Worksapce
 
